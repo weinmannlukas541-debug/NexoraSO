@@ -23,7 +23,8 @@ import type {
   Session,
 } from '../../types/nexora';
 import { TIMES, downloadCsv, formatDateDE, formatDateTimeDE } from '../../utils/format';
-import { supabaseApi } from '../../services/supabase';
+import { GERMAN_STATES, getBundeslandName } from '../../utils/holidays';
+import { saveSchoolAnnouncements, saveSchoolRecord, supabaseApi } from '../../services/supabase';
 import { ConfirmDialog, Modal } from '../ui/Modal';
 
 interface ViewProps {
@@ -39,6 +40,7 @@ export function SchoolsView({ data, session, onReload, onNotify }: ViewProps) {
   const [editing, setEditing] = useState<School | null>(null);
   const [name, setName] = useState('');
   const [city, setCity] = useState('');
+  const [bundesland, setBundesland] = useState('');
   const [saving, setSaving] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<School | null>(null);
 
@@ -46,6 +48,7 @@ export function SchoolsView({ data, session, onReload, onNotify }: ViewProps) {
     setEditing(school);
     setName(school?.name || '');
     setCity(school?.city || '');
+    setBundesland(school?.bundesland || '');
     setModalOpen(true);
   }
 
@@ -57,22 +60,14 @@ export function SchoolsView({ data, session, onReload, onNotify }: ViewProps) {
     }
     setSaving(true);
     try {
-      if (editing) {
-        await supabaseApi(
-          `schools?id=eq.${encodeURIComponent(editing.id)}`,
-          { method: 'PATCH', body: JSON.stringify({ name: name.trim(), city: city.trim() }) },
-          session.accessToken
-        );
-      } else {
-        await supabaseApi(
-          'schools',
-          {
-            method: 'POST',
-            body: JSON.stringify({ name: name.trim(), city: city.trim(), announcements: [] }),
-          },
-          session.accessToken
-        );
-      }
+      await saveSchoolRecord({
+        id: editing?.id,
+        name,
+        city,
+        bundesland,
+        existingAnnouncements: editing?.announcements || [],
+        accessToken: session.accessToken,
+      });
       await onReload();
       setModalOpen(false);
       onNotify(editing ? 'Schule aktualisiert.' : 'Schule angelegt.', 'success');
@@ -130,6 +125,7 @@ export function SchoolsView({ data, session, onReload, onNotify }: ViewProps) {
               <tr className="border-b border-slate-200 dark:border-slate-800 text-xs font-semibold text-slate-500 bg-slate-50/70 dark:bg-[#0d1424]">
                 <th className="py-3 px-4">Schule</th>
                 <th className="py-3 px-4">Ort</th>
+                <th className="py-3 px-4">Bundesland</th>
                 <th className="py-3 px-4 text-right">Klassen</th>
                 <th className="py-3 px-4 text-right">Schüler</th>
                 <th className="py-3 px-4 text-right">Aktionen</th>
@@ -138,7 +134,7 @@ export function SchoolsView({ data, session, onReload, onNotify }: ViewProps) {
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/80">
               {data.schools.length === 0 ? (
                 <tr>
-                  <td colSpan={5} className="py-8 px-4 text-center text-slate-500">
+                  <td colSpan={6} className="py-8 px-4 text-center text-slate-500">
                     Noch keine Schulen angelegt.
                   </td>
                 </tr>
@@ -151,6 +147,9 @@ export function SchoolsView({ data, session, onReload, onNotify }: ViewProps) {
                     </td>
                     <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
                       {s.city || '—'}
+                    </td>
+                    <td className="py-3 px-4 text-slate-600 dark:text-slate-300">
+                      {s.bundesland ? `${getBundeslandName(s.bundesland)} (${s.bundesland})` : '—'}
                     </td>
                     <td className="py-3 px-4 text-right tabular-nums">{s.classes.length}</td>
                     <td className="py-3 px-4 text-right tabular-nums">
@@ -211,6 +210,26 @@ export function SchoolsView({ data, session, onReload, onNotify }: ViewProps) {
               placeholder="z. B. München"
               className="w-full px-3.5 py-2.5 min-h-[42px] text-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b111e]"
             />
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 dark:text-slate-400 mb-1">
+              Bundesland (für automatische Ferienanzeige)
+            </label>
+            <select
+              value={bundesland}
+              onChange={(e) => setBundesland(e.target.value)}
+              className="w-full px-3.5 py-2.5 min-h-[42px] text-sm rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0b111e]"
+            >
+              <option value="">— Kein Bundesland zugewiesen —</option>
+              {GERMAN_STATES.map((st) => (
+                <option key={st.code} value={st.code}>
+                  {st.name} ({st.code})
+                </option>
+              ))}
+            </select>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-1">
+              Während der Schulferien dieses Bundeslands wird im Stundenplan automatisch „Keine Schule! Ferien“ angezeigt.
+            </p>
           </div>
           <div className="flex justify-end gap-2.5 pt-2">
             <button
@@ -1122,11 +1141,7 @@ export function AnnouncementsView({ data, session, onReload, onNotify }: ViewPro
     }
     try {
       const updated = [...(school.announcements || []), text.trim()];
-      await supabaseApi(
-        `schools?id=eq.${encodeURIComponent(sid)}`,
-        { method: 'PATCH', body: JSON.stringify({ announcements: updated }) },
-        session.accessToken
-      );
+      await saveSchoolAnnouncements(school, updated, session.accessToken);
       await onReload();
       setModalOpen(false);
       setText('');
@@ -1142,11 +1157,7 @@ export function AnnouncementsView({ data, session, onReload, onNotify }: ViewPro
     try {
       const updated = [...school.announcements];
       updated.splice(idx, 1);
-      await supabaseApi(
-        `schools?id=eq.${encodeURIComponent(sid)}`,
-        { method: 'PATCH', body: JSON.stringify({ announcements: updated }) },
-        session.accessToken
-      );
+      await saveSchoolAnnouncements(school, updated, session.accessToken);
       await onReload();
       onNotify('Ankündigung entfernt.', 'success');
     } catch (err) {

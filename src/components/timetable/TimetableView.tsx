@@ -11,6 +11,7 @@ import {
   User,
   Trash2,
   Palette,
+  Sun,
 } from 'lucide-react';
 import type { Lesson, NexoraData, School, Session } from '../../types/nexora';
 import {
@@ -35,6 +36,13 @@ import {
   packLessonNote,
   teacherOwnsLesson,
 } from '../../utils/format';
+import {
+  type SchoolHolidayPeriod,
+  fetchHolidaysForState,
+  getBundeslandName,
+  getFallbackHolidaysForState,
+  getHolidaysForWeek,
+} from '../../utils/holidays';
 import { saveTeacherLessonRpc, supabaseApi } from '../../services/supabase';
 import { ConfirmDialog, Modal } from '../ui/Modal';
 
@@ -118,33 +126,35 @@ function buildUntisLessonTile({
   return {
     appearance,
     content: (
-      <div className="flex flex-col justify-between h-full w-full min-w-0 gap-1">
+      <div className="flex flex-col justify-between h-full w-full min-w-0 gap-0.5 sm:gap-1">
         <div>
-          <div className="flex items-start justify-between gap-1.5">
+          <div className="flex items-start justify-between gap-1">
             <div className="flex items-center gap-1.5 min-w-0">
               <span
-                className="w-2 h-2 rounded-[2px] shrink-0"
+                className="hidden sm:inline-block w-2 h-2 rounded-[2px] shrink-0"
                 style={{ backgroundColor: appearance.dotColor }}
                 aria-hidden="true"
               />
               <span
-                className={`font-semibold leading-tight break-words ${
-                  compact ? 'text-xs' : 'text-[13px]'
+                className={`font-semibold leading-tight break-words [overflow-wrap:anywhere] ${
+                  compact
+                    ? 'text-[10px] sm:text-xs'
+                    : 'text-[11px] sm:text-xs md:text-[13px]'
                 } ${cancelled ? 'line-through opacity-75' : ''}`}
               >
                 {subject || 'Fach wählen'}
               </span>
             </div>
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-0.5 sm:gap-1 shrink-0">
               {hasHw && (
                 <BookOpen
-                  className="w-3.5 h-3.5 opacity-80"
+                  className="w-3 h-3 sm:w-3.5 sm:h-3.5 opacity-80"
                   aria-label="Hausaufgabe hinterlegt"
                 />
               )}
               {isExam && (
                 <AlertCircle
-                  className="w-3.5 h-3.5 text-amber-600 dark:text-amber-300"
+                  className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-amber-600 dark:text-amber-300"
                   aria-label="Klassenarbeit"
                 />
               )}
@@ -152,7 +162,7 @@ function buildUntisLessonTile({
           </div>
 
           {(cancelled || sub || isExam) && (
-            <div className="flex flex-wrap items-center gap-2 mt-1 text-[10px] font-semibold uppercase tracking-wide">
+            <div className="flex flex-wrap items-center gap-1 sm:gap-2 mt-0.5 sm:mt-1 text-[9px] sm:text-[10px] font-semibold uppercase tracking-wide">
               {cancelled && <span className="text-rose-600 dark:text-rose-300">Entfällt</span>}
               {sub && <span className="text-emerald-700 dark:text-emerald-300">Vertretung</span>}
               {isExam && <span className="text-amber-700 dark:text-amber-300">Arbeit</span>}
@@ -160,10 +170,12 @@ function buildUntisLessonTile({
           )}
         </div>
 
-        <div className="flex items-baseline justify-between gap-2 text-[11px] opacity-85 pt-0.5">
-          <span className="truncate">{teacher || 'Keine Lehrkraft'}</span>
+        <div className="flex items-baseline justify-between gap-1 sm:gap-2 text-[9px] sm:text-[11px] opacity-85 pt-0.5">
+          <span className="hidden sm:inline truncate">{teacher || 'Keine Lehrkraft'}</span>
           {room && (
-            <span className="font-mono font-semibold shrink-0 tabular-nums">{room}</span>
+            <span className="font-mono font-semibold shrink-0 tabular-nums truncate max-w-full">
+              {room}
+            </span>
           )}
         </div>
       </div>
@@ -183,11 +195,6 @@ export function TimetableView({
     session.schoolId || data.schools[0]?.id || ''
   );
   const [selectedClassId, setSelectedClassId] = useState<string>(session.classId || '');
-  const [mobileDay, setMobileDay] = useState<number>(() => {
-    const d = new Date().getDay();
-    return d >= 1 && d <= 5 ? d - 1 : 0;
-  });
-  const [mobileLayout, setMobileLayout] = useState<'day' | 'week'>('day');
 
   // Admin/Director lesson modal state
   const [editModalOpen, setEditModalOpen] = useState(false);
@@ -225,6 +232,10 @@ export function TimetableView({
   // Delete confirm
   const [deleteTarget, setDeleteTarget] = useState<Lesson | null>(null);
 
+  // Bundesland school holidays
+  const [holidayPeriods, setHolidayPeriods] = useState<SchoolHolidayPeriod[]>([]);
+  const [showTimetableDuringHolidays, setShowTimetableDuringHolidays] = useState(false);
+
   const activeSchool: School | undefined = useMemo(() => {
     if (session.type !== 'admin') {
       return data.schools.find((s) => s.id === session.schoolId);
@@ -244,7 +255,10 @@ export function TimetableView({
     }
   }, [activeSchool, selectedClassId, session.classId, session.type]);
 
-  const clampedOffset = Math.min(MAX_WEEKS_AHEAD, offsetWeeks);
+  const isUnlimitedWeeks = session.type === 'admin' || session.type === 'director';
+  const clampedOffset = isUnlimitedWeeks
+    ? offsetWeeks
+    : Math.max(-MAX_WEEKS_AHEAD, Math.min(MAX_WEEKS_AHEAD, offsetWeeks));
   const weekKey = getWeekKey(clampedOffset);
   const weekLabel = getWeekDisplayLabel(clampedOffset);
   const weekBounds = getWeekBounds(weekKey);
@@ -252,6 +266,37 @@ export function TimetableView({
     const d = new Date().getDay();
     return d >= 1 && d <= 5 ? d - 1 : -1;
   }, []);
+
+  useEffect(() => {
+    const stateCode = activeSchool?.bundesland || '';
+    if (!stateCode) {
+      setHolidayPeriods([]);
+      return;
+    }
+    let cancelled = false;
+    setHolidayPeriods(getFallbackHolidaysForState(stateCode));
+
+    const startYear = Number(weekBounds.start.slice(0, 4)) || new Date().getFullYear();
+    const endYear = Number(weekBounds.end.slice(0, 4)) || startYear;
+    fetchHolidaysForState(stateCode, [startYear, endYear])
+      .then((periods) => {
+        if (!cancelled) {
+          setHolidayPeriods(periods);
+        }
+      })
+      .catch(() => {
+        // fallback already set
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeSchool?.bundesland, weekBounds.end, weekBounds.start]);
+
+  const weekHolidays = useMemo(
+    () => getHolidaysForWeek(holidayPeriods, weekKey, DAYS),
+    [holidayPeriods, weekKey]
+  );
 
   const weekEvents = useMemo(() => {
     if (!activeSchool) return [];
@@ -662,6 +707,7 @@ export function TimetableView({
           </h1>
           <p className="text-sm text-slate-500 dark:text-slate-400 mt-1">
             {activeSchool?.name || 'Keine Schule'}
+            {activeSchool?.bundesland ? ` (${getBundeslandName(activeSchool.bundesland)})` : ''}
             {activeClassObj ? ` · Klasse ${activeClassObj.name}` : ''}
             {teacherLessonsMode
               ? ' · Klicke auf eine deiner Stunden, um Aufgaben oder Klassenarbeiten zu pflegen.'
@@ -703,14 +749,24 @@ export function TimetableView({
         </div>
       </div>
 
-      {/* Week Navigation Bar (capped at max 2 weeks ahead) */}
-      <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#111927] border border-slate-200 dark:border-slate-800 rounded-2xl px-4 py-3">
+      {/* Week Navigation Bar (Unlimited for Admin/Director; ±2 weeks for Teachers/Classes) */}
+      <div className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-[#111927] border border-slate-200 dark:border-slate-800 rounded-2xl px-3.5 sm:px-4 py-3">
         <div className="flex items-center gap-2">
           <button
             type="button"
-            onClick={() => setOffsetWeeks((w) => w - 1)}
+            onClick={() =>
+              setOffsetWeeks((w) =>
+                isUnlimitedWeeks ? w - 1 : Math.max(-MAX_WEEKS_AHEAD, w - 1)
+              )
+            }
+            disabled={!isUnlimitedWeeks && clampedOffset <= -MAX_WEEKS_AHEAD}
             aria-label="Vorherige Woche"
-            className="min-h-[40px] min-w-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium inline-flex items-center gap-1.5 transition-colors"
+            title={
+              !isUnlimitedWeeks && clampedOffset <= -MAX_WEEKS_AHEAD
+                ? 'Maximal 2 Wochen zurück sichtbar'
+                : 'Vorherige Woche'
+            }
+            className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40 disabled:pointer-events-none"
           >
             <ChevronLeft className="w-4 h-4" />
             <span className="hidden sm:inline">Vorherige</span>
@@ -718,7 +774,7 @@ export function TimetableView({
           <button
             type="button"
             onClick={() => setOffsetWeeks(0)}
-            className={`min-h-[40px] px-3.5 py-2 rounded-xl text-sm font-medium transition-colors whitespace-nowrap ${
+            className={`min-h-[40px] px-3 sm:px-3.5 py-2 rounded-xl text-xs sm:text-sm font-medium transition-colors whitespace-nowrap ${
               clampedOffset === 0
                 ? 'bg-blue-600 text-white'
                 : 'border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
@@ -728,55 +784,64 @@ export function TimetableView({
           </button>
           <button
             type="button"
-            onClick={() => setOffsetWeeks((w) => Math.min(MAX_WEEKS_AHEAD, w + 1))}
-            disabled={clampedOffset >= MAX_WEEKS_AHEAD}
+            onClick={() =>
+              setOffsetWeeks((w) =>
+                isUnlimitedWeeks ? w + 1 : Math.min(MAX_WEEKS_AHEAD, w + 1)
+              )
+            }
+            disabled={!isUnlimitedWeeks && clampedOffset >= MAX_WEEKS_AHEAD}
             aria-label="Nächste Woche"
             title={
-              clampedOffset >= MAX_WEEKS_AHEAD
+              !isUnlimitedWeeks && clampedOffset >= MAX_WEEKS_AHEAD
                 ? 'Maximal 2 Wochen im Voraus sichtbar'
                 : 'Nächste Woche'
             }
-            className="min-h-[40px] min-w-[40px] px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium inline-flex items-center gap-1.5 transition-colors disabled:opacity-40 disabled:pointer-events-none"
+            className="min-h-[40px] min-w-[40px] px-2.5 sm:px-3 py-2 rounded-xl border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-medium inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-40 disabled:pointer-events-none"
           >
             <span className="hidden sm:inline">Nächste</span>
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="text-sm font-medium text-slate-700 dark:text-slate-200 tabular-nums flex items-center gap-2">
-            <CalendarIcon className="w-4 h-4 text-blue-500" />
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+          <div className="text-xs sm:text-sm font-medium text-slate-700 dark:text-slate-200 tabular-nums flex items-center gap-2">
+            <CalendarIcon className="w-4 h-4 text-blue-500 shrink-0" />
             <span>{weekLabel}</span>
           </div>
           <span className="text-xs text-slate-500 dark:text-slate-400">
-            Max. 2 Wochen im Voraus
+            {isUnlimitedWeeks ? 'Unbegrenzte Wochenplanung' : 'Max. ±2 Wochen'}
           </span>
-          <div className="md:hidden flex items-center p-1 rounded-xl bg-slate-100 dark:bg-slate-800/80">
-            <button
-              type="button"
-              onClick={() => setMobileLayout('day')}
-              className={`px-2.5 py-1 text-xs font-medium rounded-lg ${
-                mobileLayout === 'day'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-500'
-              }`}
-            >
-              Tag
-            </button>
-            <button
-              type="button"
-              onClick={() => setMobileLayout('week')}
-              className={`px-2.5 py-1 text-xs font-medium rounded-lg ${
-                mobileLayout === 'week'
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-sm'
-                  : 'text-slate-500'
-              }`}
-            >
-              Woche
-            </button>
-          </div>
         </div>
       </div>
+
+      {/* Automatic Bundesland Holiday Banner */}
+      {weekHolidays.anyHoliday && (
+        <div className="bg-amber-500/10 border border-amber-500/35 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <Sun className="w-5 h-5 text-amber-600 dark:text-amber-300 shrink-0 mt-0.5" />
+            <div>
+              <div className="text-sm sm:text-base font-bold text-amber-900 dark:text-amber-200">
+                Keine Schule! Ferien ({weekHolidays.uniqueNames.join(' / ')})
+              </div>
+              <p className="text-xs text-amber-800/85 dark:text-amber-300/85 mt-0.5">
+                {getBundeslandName(activeSchool?.bundesland)} ·{' '}
+                {weekHolidays.allDaysHoliday
+                  ? 'Die gesamte Woche (Mo–Fr) ist unterrichtsfrei.'
+                  : `Unterrichtsfreie Tage: ${weekHolidays.holidayDayLabels.join(', ')}`}
+              </p>
+            </div>
+          </div>
+          {canCreateOrAdminEdit && (
+            <button
+              type="button"
+              onClick={() => setShowTimetableDuringHolidays((v) => !v)}
+              className="min-h-[38px] px-3 py-1.5 rounded-xl border border-amber-500/40 bg-white/70 dark:bg-[#111927] text-xs font-semibold text-amber-900 dark:text-amber-200 hover:bg-white dark:hover:bg-slate-900 transition-colors"
+            >
+              {showTimetableDuringHolidays ? 'Ferienansicht anzeigen' : 'Stundenplan trotzdem bearbeiten'}
+            </button>
+          )}
+        </div>
+      )}
 
       {/* Week Calendar Events */}
       {weekEvents.length > 0 && (
@@ -802,230 +867,106 @@ export function TimetableView({
         </div>
       )}
 
-      {!activeSchool || activeSchool.classes.length === 0 ? (
+      {weekHolidays.allDaysHoliday && !showTimetableDuringHolidays ? (
+        <div className="bg-white dark:bg-[#111927] border border-amber-500/35 rounded-2xl p-8 sm:p-12 text-center space-y-2.5">
+          <div className="w-12 h-12 rounded-2xl bg-amber-500/15 text-amber-600 dark:text-amber-300 flex items-center justify-center mx-auto">
+            <Sun className="w-6 h-6" />
+          </div>
+          <h2 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-white">
+            Keine Schule! Ferien ({weekHolidays.uniqueNames.join(' / ')})
+          </h2>
+          <p className="text-sm text-slate-600 dark:text-slate-300 max-w-md mx-auto">
+            {activeSchool?.name || 'Schule'}
+            {activeSchool?.bundesland ? ` · ${getBundeslandName(activeSchool.bundesland)}` : ''} ·{' '}
+            {formatDateDE(weekBounds.start)} – {formatDateDE(weekBounds.end)}
+          </p>
+        </div>
+      ) : !activeSchool || activeSchool.classes.length === 0 ? (
         <div className="bg-white dark:bg-[#111927] border border-slate-200 dark:border-slate-800 rounded-2xl p-8 text-center">
           <p className="text-sm text-slate-500 dark:text-slate-400">
             Für diese Schule sind noch keine Klassen eingerichtet.
           </p>
         </div>
       ) : (
-        <>
-          {/* Mobile Day-by-Day Untis View */}
-          {mobileLayout === 'day' && (
-            <div className="md:hidden space-y-3">
-              <div className="grid grid-cols-5 gap-1.5 p-1 bg-white dark:bg-[#111927] border border-slate-200 dark:border-slate-800 rounded-2xl">
-                {SHORT_DAYS.map((label, idx) => (
-                  <button
-                    key={label}
-                    type="button"
-                    onClick={() => setMobileDay(idx)}
-                    className={`min-h-[46px] rounded-xl text-xs font-semibold transition-colors flex flex-col items-center justify-center leading-tight ${
-                      mobileDay === idx
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <span>{label}</span>
-                    <span className="text-[10px] opacity-80 font-mono tabular-nums mt-0.5">
-                      {getWeekDayDateLabel(weekKey, idx)}
-                    </span>
-                  </button>
-                ))}
-              </div>
-
-              <div className="space-y-2.5">
-                {TIMES.map((timeStr, ti) => {
-                  const lessonsAtSlot = classLessons.filter(
-                    (l) => l.day === mobileDay && l.time === ti
-                  );
-                  return (
-                    <div
-                      key={timeStr}
-                      className="bg-white dark:bg-[#111927] border border-slate-200 dark:border-slate-800 rounded-2xl p-3 flex items-stretch gap-3"
-                    >
-                      <div className="w-16 shrink-0 flex flex-col items-center justify-center border-r border-slate-200 dark:border-slate-800 pr-2.5">
-                        <span className="text-xs font-bold text-slate-900 dark:text-white tabular-nums">
-                          {ti + 1}. Std
-                        </span>
-                        <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400 tabular-nums mt-0.5">
-                          {timeStr}
-                        </span>
-                        <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 tabular-nums">
-                          {TIME_ENDINGS[ti]}
-                        </span>
-                      </div>
-                      <div className="flex-1 min-w-0 space-y-2">
-                        {lessonsAtSlot.length === 0 ? (
-                          canCreateOrAdminEdit ? (
-                            <button
-                              type="button"
-                              onClick={() => openAdminLessonModal(null, mobileDay, ti)}
-                              className="w-full min-h-[44px] rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-400 hover:text-blue-500 hover:border-blue-500/50 flex items-center justify-center gap-1.5"
-                            >
-                              <Plus className="w-4 h-4" />
-                              Stunde eintragen
-                            </button>
-                          ) : (
-                            <div className="min-h-[40px] flex items-center text-xs text-slate-400">
-                              Freistunde
-                            </div>
-                          )
-                        ) : lessonsAtSlot.length >= 2 ? (
-                          <div className="rounded-lg border border-slate-300/80 dark:border-slate-700 overflow-hidden grid grid-cols-2 divide-x divide-slate-300/75 dark:divide-slate-700/80">
-                            {lessonsAtSlot.slice(0, 2).map((l) => {
-                              const ov = getLessonOverride(data.weekOverrides, l.id, weekKey);
-                              const status =
-                                (ov.status as 'normal' | 'cancelled' | 'substitution') || 'normal';
-                              const isExam = ov.isExam !== null ? ov.isExam : l.isExam;
-                              const hasHw = Boolean(ov.homeworkId);
-                              const teacher =
-                                status === 'substitution' ? ov.subTeacher || l.teacher : l.teacher;
-                              const room =
-                                status === 'substitution' ? ov.subRoom || l.room : l.room;
-
-                              const tile = buildUntisLessonTile({
-                                subject: l.subject,
-                                teacher,
-                                room,
-                                rawColor: l.color,
-                                status,
-                                isExam,
-                                hasHw,
-                                compact: true,
-                              });
-                              const splitStyle = tile.appearance.style
-                                ? { backgroundColor: tile.appearance.style.backgroundColor }
-                                : undefined;
-
-                              return (
-                                <button
-                                  key={l.id}
-                                  type="button"
-                                  onClick={() => handleLessonClick(l)}
-                                  style={splitStyle}
-                                  className={`w-full text-left p-2.5 border-0 rounded-none transition-all hover:brightness-105 ${tile.appearance.className} ${
-                                    isExam ? 'ring-2 ring-inset ring-amber-500/80' : ''
-                                  }`}
-                                >
-                                  {tile.content}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        ) : (
-                          <div className="space-y-1.5">
-                            {lessonsAtSlot.map((l) => {
-                              const ov = getLessonOverride(data.weekOverrides, l.id, weekKey);
-                              const status =
-                                (ov.status as 'normal' | 'cancelled' | 'substitution') || 'normal';
-                              const isExam = ov.isExam !== null ? ov.isExam : l.isExam;
-                              const hasHw = Boolean(ov.homeworkId);
-                              const teacher =
-                                status === 'substitution' ? ov.subTeacher || l.teacher : l.teacher;
-                              const room =
-                                status === 'substitution' ? ov.subRoom || l.room : l.room;
-
-                              const tile = buildUntisLessonTile({
-                                subject: l.subject,
-                                teacher,
-                                room,
-                                rawColor: l.color,
-                                status,
-                                isExam,
-                                hasHw,
-                              });
-
-                              return (
-                                <button
-                                  key={l.id}
-                                  type="button"
-                                  onClick={() => handleLessonClick(l)}
-                                  style={tile.appearance.style}
-                                  className={`w-full text-left p-2.5 rounded-lg border transition-all hover:brightness-105 ${tile.appearance.className} ${
-                                    isExam ? 'ring-2 ring-amber-500/75' : ''
-                                  }`}
-                                >
-                                  {tile.content}
-                                </button>
-                              );
-                            })}
-                            {canCreateOrAdminEdit && (
-                              <button
-                                type="button"
-                                onClick={() => openAdminLessonModal(null, mobileDay, ti)}
-                                className="w-full min-h-[36px] rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs text-slate-500 dark:text-slate-400 hover:text-blue-500 hover:border-blue-500/50 flex items-center justify-center gap-1.5 transition-colors"
-                              >
-                                <Plus className="w-3.5 h-3.5" />
-                                2. Fach im Block hinzufügen
-                              </button>
-                            )}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Desktop & Optional Mobile Untis Matrix View */}
+        /* Unified Full-Width Untis Matrix View (Phone, Tablet & Desktop — Zero Horizontal Scroll) */
+        <div className="w-full bg-white dark:bg-[#111927] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs">
           <div
-            className={`${
-              mobileLayout === 'day' ? 'hidden md:block' : 'block'
-            } bg-white dark:bg-[#111927] border border-slate-200 dark:border-slate-800 rounded-2xl overflow-hidden shadow-xs`}
+            className="grid w-full"
+            style={{
+              gridTemplateColumns: 'clamp(38px, 10vw, 72px) repeat(5, minmax(0, 1fr))',
+              gridTemplateRows: 'minmax(44px, auto) repeat(8, minmax(60px, auto))',
+            }}
           >
-            <div className="overflow-x-auto">
-              <div
-                className="grid min-w-[740px]"
-                style={{
-                  gridTemplateColumns: '76px repeat(5, minmax(0, 1fr))',
-                  gridTemplateRows: '54px repeat(8, minmax(78px, auto))',
-                }}
-              >
-                <div className="bg-slate-50 dark:bg-[#0e1524] border-b border-r border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                  <span>Std</span>
-                  <span className="text-[10px] font-normal opacity-80">Zeit</span>
+            <div className="bg-slate-50 dark:bg-[#0e1524] border-b border-r border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center text-[10px] sm:text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+              <span>Std</span>
+              <span className="hidden sm:inline text-[10px] font-normal opacity-80">Zeit</span>
+            </div>
+            {DAYS.map((day, i) => {
+              const isToday = clampedOffset === 0 && todayWeekdayIndex === i;
+              const dayHol = weekHolidays.byDay[i];
+              return (
+                <div
+                  key={day}
+                  style={{ gridColumn: i + 2, gridRow: 1 }}
+                  className={`border-b border-r last:border-r-0 border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center px-1 sm:px-2 py-1.5 text-center ${
+                    dayHol
+                      ? 'bg-amber-500/12 text-amber-800 dark:text-amber-200'
+                      : isToday
+                        ? 'bg-blue-500/10 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
+                        : 'bg-slate-50 dark:bg-[#0e1524] text-slate-700 dark:text-slate-200'
+                  }`}
+                >
+                  <span className="sm:hidden text-[11px] font-semibold">{SHORT_DAYS[i]}</span>
+                  <span className="hidden sm:inline text-xs font-semibold">{day}</span>
+                  <span className="text-[9px] sm:text-[11px] font-mono opacity-75 tabular-nums">
+                    {getWeekDayDateLabel(weekKey, i)}
+                    {dayHol ? <span className="hidden sm:inline"> · Ferien</span> : null}
+                  </span>
                 </div>
-                {DAYS.map((day, i) => {
-                  const isToday = clampedOffset === 0 && todayWeekdayIndex === i;
-                  return (
-                    <div
-                      key={day}
-                      style={{ gridColumn: i + 2, gridRow: 1 }}
-                      className={`border-b border-r last:border-r-0 border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center px-2 ${
-                        isToday
-                          ? 'bg-blue-500/10 dark:bg-blue-500/15 text-blue-700 dark:text-blue-300'
-                          : 'bg-slate-50 dark:bg-[#0e1524] text-slate-700 dark:text-slate-200'
-                      }`}
-                    >
-                      <span className="text-xs font-semibold">{day}</span>
-                      <span className="text-[11px] font-mono opacity-75 tabular-nums">
-                        {getWeekDayDateLabel(weekKey, i)}
-                      </span>
-                    </div>
-                  );
-                })}
+              );
+            })}
 
-                {TIMES.map((t, ti) => (
+            {TIMES.map((t, ti) => (
+              <div
+                key={t}
+                style={{ gridColumn: 1, gridRow: ti + 2 }}
+                className="bg-slate-50/75 dark:bg-[#0e1524]/75 border-b border-r border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center px-0.5 sm:px-1.5 tabular-nums"
+              >
+                <span className="text-[11px] sm:text-xs font-bold text-slate-800 dark:text-slate-200">
+                  {ti + 1}.
+                </span>
+                <span className="text-[9px] sm:text-[10px] font-mono text-slate-500 dark:text-slate-400 leading-tight mt-0.5">
+                  {t}
+                </span>
+                <span className="hidden sm:block text-[10px] font-mono text-slate-400 dark:text-slate-500 leading-tight">
+                  {TIME_ENDINGS[ti]}
+                </span>
+              </div>
+            ))}
+
+            {DAYS.map((_, d) => {
+              const dayHol = weekHolidays.byDay[d];
+              if (dayHol && !showTimetableDuringHolidays) {
+                return (
                   <div
-                    key={t}
-                    style={{ gridColumn: 1, gridRow: ti + 2 }}
-                    className="bg-slate-50/75 dark:bg-[#0e1524]/75 border-b border-r border-slate-200 dark:border-slate-800 flex flex-col items-center justify-center px-1.5 tabular-nums"
+                    key={`holiday-${d}`}
+                    style={{
+                      gridColumn: d + 2,
+                      gridRow: `2 / span ${TIMES.length}`,
+                    }}
+                    className="border-b border-r last:border-r-0 border-slate-200 dark:border-slate-800 bg-amber-500/[0.07] p-1.5 sm:p-4 flex flex-col items-center justify-center text-center gap-1.5 sm:gap-2 min-w-0"
                   >
-                    <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
-                      {ti + 1}.
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-500 dark:text-slate-400 leading-tight mt-0.5">
-                      {t}
-                    </span>
-                    <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500 leading-tight">
-                      {TIME_ENDINGS[ti]}
-                    </span>
+                    <Sun className="w-4 h-4 sm:w-6 sm:h-6 text-amber-600 dark:text-amber-300 shrink-0" />
+                    <div className="text-[10px] sm:text-sm font-bold text-amber-900 dark:text-amber-200 leading-snug break-words [overflow-wrap:anywhere]">
+                      Keine Schule!
+                    </div>
+                    <div className="text-[9px] sm:text-xs font-semibold text-amber-800/90 dark:text-amber-300/90 break-words [overflow-wrap:anywhere]">
+                      Ferien ({dayHol.name})
+                    </div>
                   </div>
-                ))}
+                );
+              }
 
-                {DAYS.map((_, d) => {
                   const dayLessons = classLessons.filter((l) => l.day === d);
                   const used = new Set<number>();
                   const cells: React.ReactNode[] = [];
@@ -1071,12 +1012,12 @@ export function TimetableView({
                         <div
                           key={`${d}-${ti}`}
                           style={{ gridColumn: d + 2, gridRow: `${ti + 2} / span ${span}` }}
-                          className={`p-1.5 border-b border-r last:border-r-0 border-slate-200 dark:border-slate-800 flex gap-1 min-w-0 ${
+                          className={`p-0.5 sm:p-1.5 border-b border-r last:border-r-0 border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row gap-0.5 sm:gap-1 min-w-0 ${
                             isTodayCol ? 'bg-blue-500/[0.03]' : ''
                           }`}
                         >
                           {at.length >= 2 ? (
-                            <div className="flex-1 min-w-0 rounded-lg border border-slate-300/80 dark:border-slate-700 overflow-hidden flex divide-x divide-slate-300/75 dark:divide-slate-700/80">
+                            <div className="flex-1 min-w-0 rounded-lg border border-slate-300/80 dark:border-slate-700 overflow-hidden flex flex-col sm:flex-row divide-y sm:divide-y-0 sm:divide-x divide-slate-300/75 dark:divide-slate-700/80">
                               {at.slice(0, 2).map((l) => {
                                 const ov = getLessonOverride(data.weekOverrides, l.id, weekKey);
                                 const status =
@@ -1108,7 +1049,7 @@ export function TimetableView({
                                     type="button"
                                     onClick={() => handleLessonClick(l)}
                                     style={splitStyle}
-                                    className={`flex-1 min-w-0 border-0 rounded-none px-2 py-2 text-left transition-all hover:brightness-105 ${tile.appearance.className} ${
+                                    className={`flex-1 min-w-0 border-0 rounded-none px-1 py-1 sm:px-2 sm:py-2 text-left transition-all hover:brightness-105 ${tile.appearance.className} ${
                                       isExam ? 'ring-2 ring-inset ring-amber-500/80' : ''
                                     }`}
                                   >
@@ -1146,7 +1087,7 @@ export function TimetableView({
                                     type="button"
                                     onClick={() => handleLessonClick(l)}
                                     style={tile.appearance.style}
-                                    className={`flex-1 min-w-0 rounded-lg border px-2.5 py-2 text-left transition-all hover:brightness-105 ${tile.appearance.className} ${
+                                    className={`flex-1 min-w-0 rounded-lg border px-1 py-1 sm:px-2.5 sm:py-2 text-left transition-all hover:brightness-105 ${tile.appearance.className} ${
                                       isExam ? 'ring-2 ring-amber-500/75' : ''
                                     }`}
                                   >
@@ -1160,9 +1101,9 @@ export function TimetableView({
                                   onClick={() => openAdminLessonModal(null, d, ti)}
                                   aria-label={`${DAYS[d]} ${TIMES[ti]} 2. Fach im Block hinzufügen`}
                                   title="2. Fach im selben Block eintragen"
-                                  className="w-7 shrink-0 rounded-lg border border-dashed border-slate-300/70 dark:border-slate-700/80 text-slate-400 hover:text-blue-500 hover:border-blue-500/50 hover:bg-blue-500/5 flex items-center justify-center transition-colors"
+                                  className="h-5 w-full sm:h-auto sm:w-7 shrink-0 rounded-lg border border-dashed border-slate-300/70 dark:border-slate-700/80 text-slate-400 hover:text-blue-500 hover:border-blue-500/50 hover:bg-blue-500/5 flex items-center justify-center transition-colors"
                                 >
-                                  <Plus className="w-3.5 h-3.5" />
+                                  <Plus className="w-3 h-3 sm:w-3.5 sm:h-3.5" />
                                 </button>
                               )}
                             </>
@@ -1174,7 +1115,7 @@ export function TimetableView({
                         <div
                           key={`${d}-${ti}`}
                           style={{ gridColumn: d + 2, gridRow: ti + 2 }}
-                          className={`border-b border-r last:border-r-0 border-slate-200 dark:border-slate-800 p-1.5 ${
+                          className={`border-b border-r last:border-r-0 border-slate-200 dark:border-slate-800 p-0.5 sm:p-1.5 ${
                             isTodayCol ? 'bg-blue-500/[0.03]' : ''
                           }`}
                         >
@@ -1185,7 +1126,7 @@ export function TimetableView({
                               aria-label={`${DAYS[d]} ${TIMES[ti]} Stunde hinzufügen`}
                               className="w-full h-full rounded-lg border border-transparent hover:border-dashed hover:border-blue-500/40 flex items-center justify-center text-slate-300 dark:text-slate-700 hover:text-blue-500 hover:bg-blue-500/5 transition-colors"
                             >
-                              <Plus className="w-4 h-4" />
+                              <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                             </button>
                           ) : null}
                         </div>
@@ -1194,10 +1135,8 @@ export function TimetableView({
                   }
                   return cells;
                 })}
-              </div>
-            </div>
           </div>
-        </>
+        </div>
       )}
 
       {/* Admin / Director Edit Lesson Modal (Untis Design + Color Picker) */}

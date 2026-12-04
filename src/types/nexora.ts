@@ -43,6 +43,7 @@ export interface School {
   id: string;
   name: string;
   city: string;
+  bundesland?: string;
   announcements: string[];
   classes: SchoolClass[];
   lessons: Lesson[];

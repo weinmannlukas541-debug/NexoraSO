@@ -295,7 +295,7 @@ export function AppShell({
         </aside>
 
         {/* Main Content Viewport */}
-        <main className="flex-1 min-w-0 px-4 py-5 sm:px-6 lg:px-8 lg:py-7 pb-24 lg:pb-10">
+        <main className="flex-1 min-w-0 px-2.5 py-4 sm:px-6 sm:py-5 lg:px-8 lg:py-7 pb-24 lg:pb-10">
           <div className="max-w-7xl mx-auto min-w-0">{children}</div>
         </main>
       </div>

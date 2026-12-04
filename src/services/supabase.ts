@@ -271,12 +271,16 @@ export async function loadAllData(session: Session | null): Promise<NexoraData> 
       : Promise.resolve([]),
   ]);
 
-  const schools: School[] = (schoolsRaw || []).map((s) => ({
-    id: s.id,
-    name: s.name,
-    city: s.city || '',
-    announcements: Array.isArray(s.announcements) ? s.announcements : [],
-    classes: (classesRaw || [])
+  const schools: School[] = (schoolsRaw || []).map((s) => {
+    const parsedMeta = parseSchoolAnnouncements(s.announcements);
+    return {
+      id: s.id,
+      name: s.name,
+      city: s.city || '',
+      bundesland:
+        (typeof s.bundesland === 'string' && s.bundesland.trim()) || parsedMeta.bundesland || '',
+      announcements: parsedMeta.announcements,
+      classes: (classesRaw || [])
       .filter((c) => c.school_id === s.id)
       .map(
         (c): SchoolClass => ({
@@ -304,7 +308,8 @@ export async function loadAllData(session: Session | null): Promise<NexoraData> 
           isExam: meta.isExam || false,
         };
       }),
-  }));
+    };
+  });
 
   const weekOverrides: WeekOverride[] = (overridesRaw || []).map((o) => ({
     id: o.id,
@@ -516,4 +521,139 @@ export async function cleanupExpiredWeekOverrides(
 
   return deletedCount;
 }
+
+const SCHOOL_META_PREFIX = '__NEXORA_SCHOOL_META__';
+
+export function parseSchoolAnnouncements(rawAnnouncements: unknown): {
+  announcements: string[];
+  bundesland: string;
+} {
+  const list = Array.isArray(rawAnnouncements)
+    ? rawAnnouncements.map((item) => String(item ?? ''))
+    : [];
+  const visible: string[] = [];
+  let bundesland = '';
+
+  for (const entry of list) {
+    if (entry.startsWith(SCHOOL_META_PREFIX)) {
+      try {
+        const meta = JSON.parse(entry.slice(SCHOOL_META_PREFIX.length));
+        if (typeof meta?.bundesland === 'string') {
+          bundesland = meta.bundesland;
+        }
+      } catch {
+        // ignore malformed metadata entry
+      }
+    } else if (entry) {
+      visible.push(entry);
+    }
+  }
+
+  return { announcements: visible, bundesland };
+}
+
+export function packSchoolAnnouncements(announcements: string[], bundesland?: string): string[] {
+  const clean = (announcements || []).filter((a) => !String(a).startsWith(SCHOOL_META_PREFIX));
+  const code = String(bundesland || '').trim().toUpperCase();
+  if (!code) return clean;
+  return [`${SCHOOL_META_PREFIX}${JSON.stringify({ bundesland: code })}`, ...clean];
+}
+
+export async function saveSchoolRecord(params: {
+  id?: string;
+  name: string;
+  city: string;
+  bundesland: string;
+  existingAnnouncements?: string[];
+  accessToken?: string;
+}): Promise<void> {
+  const cleanName = params.name.trim();
+  const cleanCity = params.city.trim();
+  const cleanState = params.bundesland.trim().toUpperCase();
+  const cleanAnnouncements = (params.existingAnnouncements || []).filter(
+    (a) => !String(a).startsWith(SCHOOL_META_PREFIX)
+  );
+
+  try {
+    if (params.id) {
+      await supabaseApi(
+        `schools?id=eq.${encodeURIComponent(params.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: cleanName,
+            city: cleanCity,
+            bundesland: cleanState || null,
+            announcements: cleanAnnouncements,
+          }),
+        },
+        params.accessToken
+      );
+    } else {
+      await supabaseApi(
+        'schools',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: cleanName,
+            city: cleanCity,
+            bundesland: cleanState || null,
+            announcements: [],
+          }),
+        },
+        params.accessToken
+      );
+    }
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err || '');
+    const missingColumn =
+      msg.includes('PGRST204') || msg.includes('42703') || msg.toLowerCase().includes('bundesland');
+    if (!missingColumn) {
+      throw err;
+    }
+
+    const packedAnnouncements = packSchoolAnnouncements(cleanAnnouncements, cleanState);
+    if (params.id) {
+      await supabaseApi(
+        `schools?id=eq.${encodeURIComponent(params.id)}`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({
+            name: cleanName,
+            city: cleanCity,
+            announcements: packedAnnouncements,
+          }),
+        },
+        params.accessToken
+      );
+    } else {
+      await supabaseApi(
+        'schools',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: cleanName,
+            city: cleanCity,
+            announcements: packedAnnouncements,
+          }),
+        },
+        params.accessToken
+      );
+    }
+  }
+}
+
+export async function saveSchoolAnnouncements(
+  school: School,
+  nextAnnouncements: string[],
+  accessToken?: string
+): Promise<void> {
+  const payload = packSchoolAnnouncements(nextAnnouncements, school.bundesland);
+  await supabaseApi(
+    `schools?id=eq.${encodeURIComponent(school.id)}`,
+    { method: 'PATCH', body: JSON.stringify({ announcements: payload }) },
+    accessToken
+  );
+}
+
 
